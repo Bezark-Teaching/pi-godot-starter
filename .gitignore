@@ -1,0 +1,21 @@
+# Godot's import cache and editor state — regenerated on open
+.godot/
+*.transient
+
+# The Godot AI plugin is fetched by `node scripts/setup.mjs`, not vendored:
+# it is third-party, versioned, and 4.5 MB. Update it from its own dock.
+starter/addons/
+
+# Export presets often contain signing keys
+export_presets.cfg
+
+# OS noise
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# node
+node_modules/
+
+# local experiments
+*.log
