@@ -120,7 +120,7 @@ async function main() {
         record("fail", "~/.pi/agent/models.json does not register any Ollama model", "run: node scripts/setup.mjs");
       } else if (!wanted) {
         record("warn", "no default model in settings.json", `registered: ${configured.join(", ")}`);
-      } else if (wanted.endsWith(":cloud")) {
+      } else if (/cloud/i.test(wanted)) {
         record("pass", `default model ${wanted} (cloud — needs \`ollama signin\`)`);
       } else if (tags.some((t) => t === wanted || t.startsWith(`${wanted}:`))) {
         record("pass", `default model ${wanted} is pulled`);
@@ -144,16 +144,31 @@ async function main() {
     );
   }
 
-  // 6. language server registration -----------------------------------------
+  // 7. language server registration -----------------------------------------
+  // Two shapes are legal: `command: ["node", "bridge.mjs"]` (this repo) or
+  // `command: "/path/to/python3", args: ["bridge.py"]` (the older form), so
+  // look for a script argument rather than assuming an index.
   const lensConfig = readJson(path.join(LENS, "config.json"));
   const registered = lensConfig?.lsp?.servers?.gdscript;
-  const bridge = registered?.command?.[1];
+  const parts = !registered
+    ? []
+    : Array.isArray(registered.command)
+      ? registered.command
+      : [registered.command, ...(registered.args ?? [])].filter(Boolean);
+  const script = parts.find((part) => /\.(mjs|js|py|sh)$/.test(String(part)));
   if (!registered) {
     record("fail", "pi-lens has no gdscript LSP registered", "run: node scripts/setup.mjs");
-  } else if (!bridge || !fs.existsSync(bridge)) {
-    record("fail", `the LSP bridge is missing: ${bridge ?? "(no path)"}`, "run: node scripts/setup.mjs");
+  } else if (!script) {
+    record(
+      "warn",
+      "the gdscript LSP is registered without the language-id bridge",
+      "Godot silently ignores documents labelled `plaintext`, so you get no diagnostics at all\n" +
+        "run: node scripts/setup.mjs",
+    );
+  } else if (!fs.existsSync(script)) {
+    record("fail", `the LSP bridge is missing: ${script}`, "run: node scripts/setup.mjs");
   } else {
-    record("pass", `GDScript LSP -> ${bridge}`);
+    record("pass", `GDScript LSP -> ${script}`);
   }
 
   // 7. the editor's LSP port ------------------------------------------------
