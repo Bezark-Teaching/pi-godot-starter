@@ -99,14 +99,21 @@ look at it.
 
 ### Models, by how much RAM you have
 
-`setup.mjs` detects your RAM and picks one. Only one is pulled; the others are
-registered so `/model` can switch.
+`setup.mjs` detects your RAM and picks one tier for you. Nothing is downloaded
+without asking: it prints the model and its pull size, then waits for a `y`
+(default is **No**). Only the tiers your machine can actually run get
+registered, so `/model` never offers a 27B to an 8 GB laptop.
 
 | RAM | Model | Pull size | Note |
 |---|---|---|---|
 | under 15 GB | `qwen2.5-coder:7b` | 4.7 GB | smallest that is still useful for code |
 | 15–30 GB | `ornith-1.5:9b` | 6.6 GB | default; best quality per GB |
-| 31 GB+ | `qwen3.8:27b` | 18 GB | slowest, strongest reasoning |
+| 31 GB+ | `qwen3.8:27b` | 17 GB | slowest, strongest reasoning |
+
+Declining the download sets the cloud model as the default instead, so pi still
+runs — see [If your laptop can't run a local model](#if-your-laptop-cant-run-a-local-model).
+For a classroom install with no question asked, pass `--yes`; for a machine
+where nothing should ever download, pass `--no-pull`.
 
 Pull another at any time: `ollama pull ornith-1.5:9b`, then `/model` in pi.
 
@@ -133,6 +140,10 @@ ollama signin                      # free Ollama account
 ollama run kimi-k3:cloud           # runs on Ollama's machines
 node scripts/setup.mjs --cloud     # registers the cloud models for pi
 ```
+
+`setup.mjs` does this for you if you decline the local download: it switches the
+default to `kimi-k3:cloud` and prints the `ollama signin` line. `doctor.mjs`
+reports that state as a pass, with the sign-in reminder.
 
 Or connect a hosted provider directly: run `/login` inside pi.
 

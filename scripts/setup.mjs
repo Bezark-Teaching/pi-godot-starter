@@ -14,11 +14,17 @@
 // Safe to re-run: it merges config instead of overwriting it, backs up every
 // file it changes to <file>.bak-<timestamp>, and does nothing twice.
 //
-//   node scripts/setup.mjs                 # full setup, recommended model
-//   node scripts/setup.mjs --no-pull       # skip downloading a model
+//   node scripts/setup.mjs                 # full setup; asks before downloading
+//   node scripts/setup.mjs --yes            # download without asking (classroom)
+//   node scripts/setup.mjs --no-pull        # never download; just print the command
 //   node scripts/setup.mjs --model ornith-1.5:9b
-//   node scripts/setup.mjs --cloud         # also register Ollama cloud models
-//   node scripts/setup.mjs --force         # overwrite an existing godot skill
+//   node scripts/setup.mjs --cloud          # register Ollama cloud models up front
+//   node scripts/setup.mjs --force          # overwrite an existing godot skill
+//
+// Nothing multi-gigabyte downloads without a typed `y`. The recommended local
+// model depends on this machine's RAM, only the tiers that fit are registered,
+// and declining sets up the cloud model instead (a one-time `ollama signin`).
+// A non-interactive run (no TTY, no --yes) declines: never download blind.
 
 import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
@@ -26,6 +32,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
+import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -42,14 +49,16 @@ const value = (name, fallback) => {
 };
 
 // ---------------------------------------------------------------------------
-// Local model catalogue. Sizes are the pull size; the tier is what fits
-// comfortably in RAM alongside Godot, a browser and the editor.
+// Local model catalogue. Sizes are the pull size as reported by `ollama list`
+// on a machine that has them; the tier is what fits comfortably in RAM
+// alongside Godot, a browser and the editor.
 // ---------------------------------------------------------------------------
 const MODELS = {
   small: {
     id: "qwen2.5-coder:7b",
     name: "Qwen 2.5 Coder 7B (local)",
     minRamGb: 0,
+    sizeGb: 4.7,
     contextWindow: 32768,
     maxTokens: 4096,
   },
@@ -57,6 +66,7 @@ const MODELS = {
     id: "ornith-1.5:9b",
     name: "Ornith 1.5 9B (local, coding)",
     minRamGb: 15,
+    sizeGb: 6.6,
     contextWindow: 65536,
     maxTokens: 8192,
     reasoning: true,
@@ -65,6 +75,7 @@ const MODELS = {
     id: "qwen3.8:27b",
     name: "Qwen3.8 27B (local, dense)",
     minRamGb: 31,
+    sizeGb: 17,
     contextWindow: 65536,
     maxTokens: 8192,
   },
@@ -161,32 +172,70 @@ function recommendedModel() {
   return { model: ordered.find((m) => ramGb >= m.minRamGb) ?? MODELS.small, ramGb };
 }
 
+// Only the tiers this machine can run. Registering a 27B on an 8 GB laptop is
+// a trap in `/model`: it swaps itself to death instead of refusing.
+function fittingTiers(ramGb) {
+  return [MODELS.small, MODELS.medium, MODELS.large].filter((m) => ramGb >= m.minRamGb);
+}
+
+function sizeOf(id) {
+  const model = Object.values(MODELS).find((m) => m.id === id);
+  return model ? `~${model.sizeGb} GB` : "multi-gigabyte";
+}
+
+// A typed `y`, and nothing else, starts a multi-gigabyte download. A
+// non-interactive run (piped stdin, CI) counts as "no".
+function confirm(question) {
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    rl.question(question, (answer) => {
+      rl.close();
+      resolve(/^y(es)?$/i.test(answer.trim()));
+    });
+  });
+}
+
 // ---------------------------------------------------------------------------
 // 1. pi -> Ollama, with a model this machine can actually run
 // ---------------------------------------------------------------------------
 function configurePi(cloud) {
   const { model, ramGb } = recommendedModel();
   const chosen = value("--model", model.id);
+  const settingsFile = path.join(PI, "settings.json");
+  const settings = readJson(settingsFile, {});
+  const currentDefault = settings.defaultModel;
 
-  const localModels = Object.values(MODELS).map(modelEntry);
+  // Tiers that fit, plus an explicit --model even when it is oversized (the
+  // student asked for it; say so rather than silently ignoring it).
+  const tiers = fittingTiers(ramGb);
+  const forced = Object.values(MODELS).find((m) => m.id === chosen);
+  if (forced && !tiers.includes(forced)) {
+    warn(`--model ${chosen} wants ${forced.minRamGb} GB RAM; this machine has ${ramGb.toFixed(1)} GB`);
+    tiers.push(forced);
+  }
+  const localModels = tiers.map(modelEntry);
+  const cloudModels = cloud ? CLOUD_MODELS.map(modelEntry) : [];
+
   const modelsFile = path.join(PI, "models.json");
   const models = readJson(modelsFile, {});
   models.$schema ??= "https://pi.dev/schemas/models.schema.json";
+  // Keep any models the student already had that we do not know about. merge()
+  // replaces arrays, so the union has to be built here or a re-run would drop
+  // a student's own ollama entries.
+  const ours = [...localModels, ...cloudModels].map((m) => m.id);
+  const keep = (models.providers?.ollama?.models ?? []).filter((m) => !ours.includes(m.id));
   models.providers = merge(models.providers ?? {}, {
     ollama: {
       baseUrl: "http://127.0.0.1:11434/v1",
       api: "openai-completions",
       apiKey: "ollama",
-      models: [...localModels, ...(cloud ? CLOUD_MODELS.map(modelEntry) : [])],
+      models: [...localModels, ...cloudModels, ...keep],
     },
   });
-  // Keep any models the student already had that we do not know about.
-  const registered = new Set(models.providers.ollama.models.map((m) => m.id));
-  ok(`models.json registers ${[...registered].join(", ")}`);
+  const registered = models.providers.ollama.models.map((m) => m.id);
+  ok(`models.json registers ${registered.join(", ")}`);
   writeJson(modelsFile, models);
 
-  const settingsFile = path.join(PI, "settings.json");
-  const settings = readJson(settingsFile, {});
   if (settings.defaultProvider === undefined) {
     settings.defaultProvider = "ollama";
   }
@@ -198,8 +247,38 @@ function configurePi(cloud) {
     `pi default: ${settings.defaultProvider}/${settings.defaultModel}` +
       (settings.defaultProvider === "ollama" ? "" : " (left as it was)"),
   );
-  say(`    this machine has ${ramGb.toFixed(1)} GB RAM -> recommended ${model.id}`);
-  return chosen;
+  say(`    this machine has ${ramGb.toFixed(1)} GB RAM -> recommended ${chosen}`);
+  if (tiers.length < 3) {
+    say(
+      `    registering ${tiers.length} of 3 local tiers; the rest need more RAM ` +
+        `(re-run after upgrading)`,
+    );
+  }
+  return { model: chosen, ramGb, currentDefault };
+}
+
+// Declining the download has to leave pi in a state that works, so the cloud
+// model becomes the default (one `ollama signin` and it runs). Returns false
+// when the student's provider or default model was their own choice.
+function switchDefaultToCloud() {
+  const entry = CLOUD_MODELS[0];
+  const settingsFile = path.join(PI, "settings.json");
+  const settings = readJson(settingsFile, {});
+  if (settings.defaultProvider && settings.defaultProvider !== "ollama") return false;
+
+  const modelsFile = path.join(PI, "models.json");
+  const models = readJson(modelsFile, {});
+  const ollama = models.providers?.ollama;
+  if (!ollama) return false;
+  if (!(ollama.models ?? []).some((m) => m.id === entry.id)) {
+    ollama.models = [...(ollama.models ?? []), modelEntry(entry)];
+    writeJson(modelsFile, models);
+  }
+
+  settings.defaultProvider ??= "ollama";
+  settings.defaultModel = entry.id;
+  writeJson(settingsFile, settings);
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -219,7 +298,7 @@ function pullModel(id) {
     ok(`${id} is already pulled`);
     return true;
   }
-  say(`    pulling ${id} (this is the long download; ~5-7 GB on a laptop)`);
+  say(`    pulling ${id} (${sizeOf(id)} — this is the long download)`);
   const pull = spawn("ollama", ["pull", id], { stdio: "inherit" });
   return new Promise((resolve) =>
     pull.on("exit", (code) => {
@@ -228,6 +307,21 @@ function pullModel(id) {
       resolve(code === 0);
     }),
   );
+}
+
+// ---------------------------------------------------------------------------
+// Declining the download: leave the student with a pi that runs.
+// ---------------------------------------------------------------------------
+function skipLocalModel(plan, why) {
+  say(`    skipped (${why}).`);
+  if (switchDefaultToCloud()) {
+    say(`    pi default is now ${CLOUD_MODELS[0].id} (cloud) — one-time sign-in:`);
+    say("        ollama signin");
+    say(`    for a local model later:  ollama pull ${plan.model}`);
+    return;
+  }
+  say(`    when you are ready, run:  ollama pull ${plan.model}   (${sizeOf(plan.model)})`);
+  say("    or, for the cloud models:  ollama signin && node scripts/setup.mjs --cloud");
 }
 
 // ---------------------------------------------------------------------------
@@ -382,11 +476,20 @@ async function main() {
   say(`godot:  ${have("godot") ? "found" : "MISSING — run the OS installer first"}`);
 
   step(1, "pointing pi at Ollama");
-  const model = configurePi(has("--cloud"));
+  const plan = configurePi(has("--cloud"));
 
   step(2, "local model");
-  if (has("--no-pull")) warn("skipped (--no-pull) — pi will fail until you `ollama pull <model>`");
-  else await pullModel(model);
+  if (has("--no-pull")) {
+    warn(`skipped (--no-pull) — pi will fail until you run: ollama pull ${plan.model}`);
+  } else if (!process.stdin.isTTY && !has("--yes")) {
+    skipLocalModel(plan, "no terminal to ask on");
+  } else if (has("--yes")) {
+    await pullModel(plan.model);
+  } else if (await confirm(`    ${plan.model} is a ${sizeOf(plan.model)} download.\n    Download it now? [y/N] `)) {
+    await pullModel(plan.model);
+  } else {
+    skipLocalModel(plan, "nothing downloaded");
+  }
 
   step(3, "godot skill for pi");
   installSkill(has("--force"));
