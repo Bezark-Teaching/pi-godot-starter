@@ -28,7 +28,7 @@ bash scripts/install-linux.sh
 powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1
 ```
 
-It installs Godot 4.7+, Ollama, uv, pi, a local model that fits your RAM, the
+It installs Godot 4.8+, Ollama, uv, pi, a local model that fits your RAM, the
 godot skill, and the GDScript LSP bridge, then downloads the Godot AI plugin
 into `starter/addons/`. Re-running it is safe: it checks before it installs and
 backs up every config file it edits.
